@@ -1,0 +1,3 @@
+# Downloaded reference data; tools/build_data.py fetches it again when needed.
+tools/raw/
+__pycache__/
