@@ -1,0 +1,89 @@
+<!doctype html>
+<!--
+  Development preview: runs the real popup in a normal browser tab with a fake
+  fare service, so the layout and grouping can be checked without a token.
+
+  Serve the extension folder (python -m http.server 8765) and open
+  http://127.0.0.1:8765/tools/preview.html
+    ?setup=1   show the first-run settings form
+    ?fail=1    make one month fail, to check the partial-failure note
+    ?fail=all  make every request fail with a rejected token
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <base href="../" />
+    <title>Continent Fares preview</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <script>
+      const query = new URLSearchParams(location.search);
+      const stored = query.has('setup')
+        ? {}
+        : { settings: { origin: 'BLR', token: 'preview', currency: 'INR', skipDomestic: true } };
+
+      window.chrome = {
+        runtime: { getURL: (path) => path },
+        storage: {
+          local: {
+            get: async () => stored,
+            set: async (items) => Object.assign(stored, items),
+          },
+        },
+      };
+
+      const firstMonth = new Date().toISOString().slice(0, 7);
+      function fakeTickets(month, index) {
+        const ticket = (destination, price, day = 15, transfers = 1, airline = 'EK') => ({
+          origin: 'BLR',
+          destination,
+          destination_airport: destination,
+          price,
+          airline,
+          transfers,
+          departure_at: `${month}-${String(day).padStart(2, '0')}T10:00:00+05:30`,
+          link: `/search/BLR${destination}?preview=1`,
+        });
+        return [
+          ticket('DEL', 2500, 15, 0, '6E'), // domestic: hidden by default
+          ticket('SIN', month === firstMonth ? 1000 : 9900, month === firstMonth ? 1 : 15), // 1st of this month is in the past
+          ticket('DXB', 9000 + index * 100, 15, 0),
+          ticket('BKK', index === 2 ? 7800 : 11000, 20, 0, 'TG'),
+          ticket('LON', 31000 + index * 50),
+          ticket('PAR', 29500 + index * 50, 22, 1, 'AF'),
+          ticket('NYC', 52000 - index * 300, 15, 1, 'AI'),
+          ticket('YTO', 61000),
+          ticket('GRU', 88000, 15, 2),
+          ticket('CAI', 24000),
+          ticket('NBO', 27000, 15, 1, 'KQ'),
+          ticket('SYD', 39000, 15, 1, 'QF'),
+          ticket('AKL', 47000, 15, 2),
+          ticket('ZZZ', 100), // unknown code: counted as unplaced
+        ];
+      }
+
+      const realFetch = window.fetch.bind(window);
+      let apiCalls = 0;
+      window.fetch = async (url, options) => {
+        if (!String(url).startsWith('https://api.travelpayouts.com/')) return realFetch(url, options);
+        const index = apiCalls++;
+        const month = new URL(url).searchParams.get('departure_at');
+        const json = (status, body) => new Response(JSON.stringify(body), { status });
+        if (query.get('fail') === 'all') return json(401, { success: false, error: 'Unauthorized' });
+        if (query.get('fail') === '1' && index === 3) return json(500, { success: false, error: 'Server error' });
+        return json(200, { success: true, currency: 'inr', data: fakeTickets(month, index) });
+      };
+
+      (async () => {
+        const html = await (await realFetch('popup.html')).text();
+        const popup = new DOMParser().parseFromString(html, 'text/html');
+        popup.querySelectorAll('script').forEach((script) => script.remove());
+        document.body.append(...popup.body.childNodes);
+        const script = document.createElement('script');
+        script.src = 'popup.js';
+        document.body.append(script);
+      })();
+    </script>
+  </body>
+</html>

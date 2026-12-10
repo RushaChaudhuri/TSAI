@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Continent Fares</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <div class="heading">
+        <h1>Continent Fares</h1>
+        <p id="subtitle"></p>
+      </div>
+      <button id="refresh" class="icon-button" type="button" title="Refresh prices" aria-label="Refresh prices" hidden>&#8635;</button>
+      <button id="open-settings" class="icon-button" type="button" title="Settings" aria-label="Settings" hidden>&#9881;</button>
+    </header>
+
+    <main id="results" hidden>
+      <p id="status" role="status" hidden></p>
+      <div id="continents"></div>
+      <p id="footnote"></p>
+    </main>
+
+    <form id="settings" hidden novalidate>
+      <label for="origin-input">Flying from</label>
+      <input id="origin-input" type="text" autocomplete="off" spellcheck="false" placeholder="City or airport code, e.g. Bengaluru" />
+      <ul id="origin-suggestions"></ul>
+
+      <label for="currency">Currency</label>
+      <select id="currency">
+        <option value="INR">INR – Indian rupee</option>
+        <option value="USD">USD – US dollar</option>
+        <option value="EUR">EUR – Euro</option>
+        <option value="GBP">GBP – British pound</option>
+        <option value="AED">AED – UAE dirham</option>
+        <option value="SGD">SGD – Singapore dollar</option>
+        <option value="AUD">AUD – Australian dollar</option>
+        <option value="CAD">CAD – Canadian dollar</option>
+        <option value="JPY">JPY – Japanese yen</option>
+      </select>
+
+      <label for="token">Travelpayouts API token</label>
+      <input id="token" type="password" autocomplete="off" spellcheck="false" />
+      <p class="hint">
+        Free: sign up at
+        <a href="https://www.travelpayouts.com/" target="_blank" rel="noopener">travelpayouts.com</a>,
+        join the Aviasales program, then copy the token from Profile &rarr; API token.
+        It is stored only in this browser.
+      </p>
+
+      <label class="checkbox">
+        <input id="skip-domestic" type="checkbox" />
+        Skip destinations in my own country
+      </label>
+
+      <p id="settings-error" class="error" role="alert" hidden></p>
+
+      <div class="actions">
+        <button id="cancel-settings" type="button" hidden>Cancel</button>
+        <button id="save-settings" type="submit" class="primary">Save</button>
+      </div>
+    </form>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
