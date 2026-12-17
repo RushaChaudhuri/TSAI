@@ -29,13 +29,45 @@
   display: none !important;
 }
 
+/* Chrome popups cap near 600px. Stay under that so Chrome does not add a second scrollbar. */
+html {
+  width: 420px;
+  height: 580px;
+  overflow: hidden;
+}
+
 body {
-  width: 400px;
+  width: 420px;
+  height: 580px;
+  max-height: 580px;
   margin: 0;
   padding: 14px;
   background: var(--bg);
   color: var(--text);
   font: 13px/1.45 system-ui, "Segoe UI", sans-serif;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#results,
+#settings {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#settings {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+#continents {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
 }
 
 a {
@@ -277,4 +309,193 @@ label.checkbox {
   border-color: #2563eb;
   background: #2563eb;
   color: #ffffff;
+}
+
+/* Itinerary panel — fixed height so streaming never shifts the fare list / hover */
+
+#itinerary-panel {
+  flex-shrink: 0;
+  height: 168px;
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#itinerary-panel:not(.is-open) {
+  opacity: 0.85;
+}
+
+.itinerary-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: flex-start;
+  margin-bottom: 6px;
+}
+
+.itinerary-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+#itinerary-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+#close-itinerary {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  font-size: 16px;
+}
+
+.itinerary-body {
+  margin: 0;
+  flex: 1;
+  min-height: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: 12px/1.45 ui-monospace, "Cascadia Code", "Segoe UI Mono", monospace;
+  overflow: auto;
+}
+
+.itinerary-body.streaming::after {
+  content: "▍";
+  animation: blink 1s steps(1) infinite;
+  color: var(--accent);
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* Eval panel in settings */
+
+.eval-section {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.eval-section h2 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.eval-explain {
+  margin: 6px 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.eval-explain p {
+  margin: 0 0 6px;
+}
+
+.eval-explain p:last-child {
+  margin-bottom: 0;
+}
+
+.eval-explain dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+}
+
+.eval-explain dt {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.eval-explain dd {
+  margin: 0;
+}
+
+.eval-table-wrap {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.eval-table {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.eval-table th,
+.eval-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.eval-table th:first-child,
+.eval-table td:first-child {
+  text-align: left;
+}
+
+.eval-table thead th {
+  background: var(--surface);
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.eval-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.eval-table td:first-child {
+  font-weight: 500;
+}
+
+.eval-errors {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  list-style: none;
+  border: 1px solid color-mix(in srgb, var(--error) 35%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--error) 8%, var(--bg));
+  color: var(--error);
+  font-size: 11px;
+  line-height: 1.4;
+  max-height: 120px;
+  overflow: auto;
+}
+
+.eval-errors li + li {
+  margin-top: 4px;
+}
+
+.eval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.eval-actions button {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
 }

@@ -1,8 +1,28 @@
+import { loadEnv } from './env.js';
+import {
+  PRIMARY_MODEL,
+  formatItineraryCard,
+  formatModelError,
+  fetchItinerary,
+} from './itinerary.js';
+import {
+  appendEvalRow,
+  clearEvalLog,
+  destinationsNeedingCompare,
+  exportEvalCsv,
+  loadEvalLog,
+  recentEvalFailures,
+  summaryTableRows,
+  runComparePass,
+  summarizeEval,
+} from './eval_log.js';
+
 const API_URL = 'https://api.travelpayouts.com/aviasales/v3/prices_for_dates';
 const BOOKING_SITE = 'https://www.aviasales.com';
 const MONTHS_AHEAD = 6;
 const FARES_PER_CONTINENT = 5;
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const HOVER_DELAY_MS = 300;
 
 const CONTINENTS = {
   AS: 'Asia',
@@ -15,14 +35,21 @@ const CONTINENTS = {
 
 const $ = (id) => document.getElementById(id);
 
-let places = {}; // code -> [city name, country code, pickable as origin]
-let countries = {}; // code -> [country name, continent code]
-let airlines = {}; // code -> airline name
+let places = {};
+let countries = {};
+let airlines = {};
 let originOptions = [];
 let settings = null;
 let cache = null;
 let pickedOrigin = null;
 let loading = false;
+let env = {};
+let geminiKey = '';
+
+const itineraryCache = new Map(); // key -> validated itinerary result
+let hoverTimer = null;
+let hoverController = null;
+let panelPinnedTo = null;
 
 // ---------- helpers ----------
 
@@ -39,7 +66,6 @@ const isoDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDa
 function searchWindow() {
   const start = new Date();
   const end = new Date(start.getFullYear(), start.getMonth() + MONTHS_AHEAD, start.getDate());
-  // e.g. 31 Aug + 6 months would roll over into March; clamp to the end of February.
   if (end.getDate() !== start.getDate()) end.setDate(0);
 
   const months = [];
@@ -83,6 +109,7 @@ function placeLabel(code) {
 }
 
 const cacheKey = () => `${settings.origin}|${settings.currency}`;
+const itineraryKey = (city, country) => `${city}|${country}|${PRIMARY_MODEL}`;
 
 // ---------- fare loading ----------
 
@@ -91,7 +118,7 @@ async function fetchMonth(month) {
     origin: settings.origin,
     departure_at: month,
     one_way: 'true',
-    unique: 'true', // one (cheapest) ticket per destination
+    unique: 'true',
     sorting: 'price',
     direct: 'false',
     currency: settings.currency.toLowerCase(),
@@ -132,7 +159,7 @@ async function loadFares() {
   if (failures.length === results.length) throw failures[0].reason;
 
   let currency = settings.currency;
-  const cheapest = new Map(); // destination code -> cheapest fare in the window
+  const cheapest = new Map();
   for (const result of results) {
     if (result.status !== 'fulfilled') continue;
     if (typeof result.value.currency === 'string') currency = result.value.currency.toUpperCase();
@@ -185,6 +212,146 @@ function groupByContinent(fares) {
   return { groups, unplaced };
 }
 
+// ---------- itinerary hover ----------
+
+function showItineraryPanel({ title, meta, body, streaming }) {
+  const panel = $('itinerary-panel');
+  panel.hidden = false;
+  panel.classList.add('is-open');
+  $('itinerary-title').textContent = title;
+  $('itinerary-meta').textContent = meta || '';
+  const bodyEl = $('itinerary-body');
+  bodyEl.textContent = body || '';
+  bodyEl.classList.toggle('streaming', Boolean(streaming));
+}
+
+function resetItinerarySlot() {
+  cancelHoverWork();
+  const panel = $('itinerary-panel');
+  panel.hidden = false;
+  panel.classList.remove('is-open');
+  $('itinerary-title').textContent = 'Travel idea';
+  $('itinerary-meta').textContent = 'Hover a city';
+  $('itinerary-body').textContent = '';
+  $('itinerary-body').classList.remove('streaming');
+  panelPinnedTo = null;
+}
+
+function ensureItinerarySlot() {
+  // Keep a fixed-height slot so opening/streaming never shifts the fare list.
+  const panel = $('itinerary-panel');
+  panel.hidden = false;
+  if (!panel.classList.contains('is-open')) {
+    $('itinerary-title').textContent = 'Travel idea';
+    $('itinerary-meta').textContent = 'Hover a city';
+    $('itinerary-body').textContent = '';
+    $('itinerary-body').classList.remove('streaming');
+  }
+}
+
+function cancelHoverWork() {
+  clearTimeout(hoverTimer);
+  hoverTimer = null;
+  if (hoverController) {
+    hoverController.abort('Cancelled');
+    hoverController = null;
+  }
+}
+
+async function loadItineraryForFare(fare) {
+  const key = itineraryKey(fare.city, fare.country);
+  const cached = itineraryCache.get(key);
+  if (cached?.success && cached.itinerary) {
+    showItineraryPanel({
+      title: `${fare.city}, ${fare.country}`,
+      meta: 'cached',
+      body: formatItineraryCard(cached.itinerary),
+      streaming: false,
+    });
+    return;
+  }
+
+  panelPinnedTo = key;
+  showItineraryPanel({
+    title: `${fare.city}, ${fare.country}`,
+    meta: PRIMARY_MODEL,
+    body: 'Asking Gemini…',
+    streaming: true,
+  });
+
+  hoverController = new AbortController();
+  const result = await fetchItinerary({
+    apiKey: geminiKey,
+    model: PRIMARY_MODEL,
+    city: fare.city,
+    country: fare.country,
+    mode: 'stream',
+    signal: hoverController.signal,
+    onChunk: (raw) => {
+      if (panelPinnedTo !== key) return;
+      showItineraryPanel({
+        title: `${fare.city}, ${fare.country}`,
+        meta: 'streaming…',
+        body: raw,
+        streaming: true,
+      });
+    },
+  });
+
+  // Don't pollute the eval log with hover aborts (user moved to another city).
+  if (!result.aborted) {
+    await appendEvalRow({ ...result, source: 'hover' });
+    await refreshEvalTable();
+  }
+
+  if (panelPinnedTo !== key) return;
+
+  if (result.success && result.itinerary) {
+    itineraryCache.set(key, result);
+    showItineraryPanel({
+      title: `${fare.city}, ${fare.country}`,
+      meta: `${result.latencyMs} ms`,
+      body: formatItineraryCard(result.itinerary),
+      streaming: false,
+    });
+  } else if (!result.aborted) {
+    showItineraryPanel({
+      title: `${fare.city}, ${fare.country}`,
+      meta: 'failed',
+      body: result.error || 'Could not build an itinerary.',
+      streaming: false,
+    });
+  }
+}
+
+function bindFareHover(row, fare) {
+  // After the delay, the panel pins and stays open. Layout no longer shifts
+  // (fixed-height panel), so hover is stable; leave only cancels a pending delay.
+  row.addEventListener('mouseenter', () => {
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => {
+      hoverTimer = null;
+      const previous = hoverController;
+      hoverController = null;
+      previous?.abort('Cancelled');
+      loadItineraryForFare(fare).catch((error) => {
+        if (error?.name === 'AbortError') return;
+        showItineraryPanel({
+          title: `${fare.city}, ${fare.country}`,
+          meta: 'error',
+          body: error.message || 'Something went wrong.',
+          streaming: false,
+        });
+      });
+    }, HOVER_DELAY_MS);
+  });
+
+  row.addEventListener('mouseleave', () => {
+    clearTimeout(hoverTimer);
+    hoverTimer = null;
+  });
+}
+
 // ---------- results view ----------
 
 function setStatus(message, isError = false) {
@@ -200,7 +367,7 @@ function renderFare(fare, currency) {
     row.href = BOOKING_SITE + fare.link;
     row.target = '_blank';
     row.rel = 'noopener';
-    row.title = 'Open this search on Aviasales';
+    row.title = 'Click to open booking search · hover for a short itinerary';
   }
   const details = [formatDay(fare.day), formatStops(fare.transfers), airlines[fare.airline] || fare.airline];
   row.append(
@@ -208,6 +375,7 @@ function renderFare(fare, currency) {
     el('span', 'fare-price', formatPrice(fare.price, currency)),
     el('span', 'fare-details', details.filter(Boolean).join(' · ')),
   );
+  bindFareHover(row, fare);
   return row;
 }
 
@@ -215,6 +383,7 @@ function renderResults() {
   const container = $('continents');
   container.replaceChildren();
   $('footnote').textContent = '';
+  ensureItinerarySlot();
   if (!cache || cache.key !== cacheKey()) return;
 
   const { groups, unplaced } = groupByContinent(cache.fares);
@@ -245,6 +414,7 @@ function renderResults() {
 
   const notes = [
     'Cheapest one-way fares other travellers found on Aviasales in the last 48 hours; the live price can differ.',
+    'Hover a city for a short itinerary (pins at the top); click to open the booking search.',
     `Updated ${formatAge(cache.fetchedAt)}.`,
   ];
   if (cache.failedMonths) {
@@ -252,6 +422,9 @@ function renderResults() {
   }
   if (unplaced) {
     notes.push(`${unplaced} destination${unplaced === 1 ? '' : 's'} could not be matched to a continent and ${unplaced === 1 ? 'was' : 'were'} left out.`);
+  }
+  if (!geminiKey) {
+    notes.push('Add GEMINI_API_KEY to .env to enable itinerary ideas.');
   }
   $('footnote').textContent = notes.join(' ');
 }
@@ -286,7 +459,63 @@ function showResults() {
   if (!usable || Date.now() - cache.fetchedAt > CACHE_TTL_MS) refresh();
 }
 
-// ---------- settings view ----------
+// ---------- settings + eval ----------
+
+function renderEvalFailures(rows) {
+  const list = $('eval-errors');
+  const failures = recentEvalFailures(rows);
+  list.replaceChildren();
+  if (!failures.length) {
+    list.hidden = true;
+    return;
+  }
+  list.hidden = false;
+  for (const fail of failures) {
+    const li = el('li');
+    li.textContent = `${fail.model} · ${fail.city}: ${formatModelError(fail.error)}`;
+    list.append(li);
+  }
+}
+
+async function refreshEvalTable({ preserveStatus = false } = {}) {
+  const rows = await loadEvalLog();
+  const empty = $('eval-empty');
+  const wrap = $('eval-table-wrap');
+  const body = $('eval-table-body');
+  body.replaceChildren();
+
+  if (!rows.length) {
+    empty.hidden = false;
+    empty.textContent = 'No hover rows yet. Hover cities on the fare list first.';
+    wrap.hidden = true;
+  } else {
+    empty.hidden = true;
+    wrap.hidden = false;
+    for (const row of summaryTableRows(summarizeEval(rows))) {
+      const tr = el('tr');
+      for (const value of [row.model, row.n, row.success, row.validJson, row.latency, row.tokens, row.cost]) {
+        tr.append(el('td', '', value));
+      }
+      body.append(tr);
+    }
+  }
+
+  renderEvalFailures(rows);
+
+  const pending = destinationsNeedingCompare(rows).length;
+  $('compare-models').disabled = !geminiKey || pending === 0;
+  $('export-eval').disabled = rows.length === 0;
+  $('clear-eval').disabled = rows.length === 0;
+  if (!preserveStatus) {
+    $('eval-status').textContent = geminiKey
+      ? pending
+        ? `${pending} hovered ${pending === 1 ? 'city' : 'cities'} ready to compare with 3.1 Flash-Lite.`
+        : rows.length
+          ? 'Compare is up to date for hovered cities.'
+          : ''
+      : 'GEMINI_API_KEY missing from .env — itinerary eval is off.';
+  }
+}
 
 function showSettings() {
   const firstRun = !settings;
@@ -304,6 +533,7 @@ function showSettings() {
   $('currency').value = settings?.currency ?? 'INR';
   $('token').value = settings?.token ?? '';
   $('skip-domestic').checked = settings?.skipDomestic ?? true;
+  refreshEvalTable();
   $('origin-input').focus();
 }
 
@@ -341,7 +571,7 @@ async function saveSettings(event) {
   const error = $('settings-error');
   const typedCode = $('origin-input').value.trim().toUpperCase();
   const origin = pickedOrigin || (places[typedCode] ? typedCode : null);
-  const token = $('token').value.trim();
+  const token = $('token').value.trim() || env.TRAVELPAYOUTS_TOKEN || '';
 
   let problem = '';
   if (!origin) problem = 'Pick your departure city from the suggestions, or type its 3-letter airport code.';
@@ -360,6 +590,51 @@ async function saveSettings(event) {
   showResults();
 }
 
+async function onCompareModels() {
+  const status = $('eval-status');
+  const button = $('compare-models');
+  button.disabled = true;
+  try {
+    const { ran, failed } = await runComparePass({
+      apiKey: geminiKey,
+      onProgress: (message) => {
+        status.textContent = message;
+      },
+      onRow: () => refreshEvalTable({ preserveStatus: true }),
+    });
+    if (!ran && !failed) status.textContent = 'Nothing new to compare.';
+    else if (failed) {
+      status.textContent = `Compared ${ran} ok, ${failed} failed with 3.1 Flash-Lite. See errors below.`;
+    } else {
+      status.textContent = `Compared ${ran} ${ran === 1 ? 'city' : 'cities'} with 3.1 Flash-Lite.`;
+    }
+  } catch (error) {
+    status.textContent = error.message || 'Compare failed.';
+  } finally {
+    await refreshEvalTable({ preserveStatus: true });
+  }
+}
+
+async function onExportEval() {
+  const rows = await loadEvalLog();
+  const csv = exportEvalCsv(rows);
+  const blob = new Blob([csv], { type: 'text/csv' });
+  const url = URL.createObjectURL(blob);
+  const link = el('a');
+  link.href = url;
+  link.download = 'continent-fares-eval.csv';
+  link.click();
+  URL.revokeObjectURL(url);
+  $('eval-status').textContent = 'CSV exported.';
+}
+
+async function onClearEval() {
+  await clearEvalLog();
+  itineraryCache.clear();
+  $('eval-status').textContent = 'Eval log cleared.';
+  await refreshEvalTable();
+}
+
 // ---------- startup ----------
 
 async function loadJson(path) {
@@ -368,11 +643,13 @@ async function loadJson(path) {
 }
 
 async function init() {
-  [places, countries, airlines] = await Promise.all([
+  [places, countries, airlines, env] = await Promise.all([
     loadJson('data/places.json'),
     loadJson('data/countries.json'),
     loadJson('data/airlines.json'),
+    loadEnv(),
   ]);
+  geminiKey = env.GEMINI_API_KEY || '';
 
   originOptions = Object.entries(places)
     .filter(([, place]) => place[2])
@@ -387,6 +664,9 @@ async function init() {
 
   const stored = await chrome.storage.local.get(['settings', 'cache']);
   settings = stored.settings ?? null;
+  if (settings && !settings.token && env.TRAVELPAYOUTS_TOKEN) {
+    settings = { ...settings, token: env.TRAVELPAYOUTS_TOKEN };
+  }
   cache = stored.cache ?? null;
 
   $('refresh').addEventListener('click', refresh);
@@ -394,6 +674,10 @@ async function init() {
   $('cancel-settings').addEventListener('click', showResults);
   $('origin-input').addEventListener('input', suggestOrigins);
   $('settings').addEventListener('submit', saveSettings);
+  $('compare-models').addEventListener('click', onCompareModels);
+  $('export-eval').addEventListener('click', onExportEval);
+  $('clear-eval').addEventListener('click', onClearEval);
+  $('close-itinerary').addEventListener('click', resetItinerarySlot);
 
   if (settings) showResults();
   else showSettings();

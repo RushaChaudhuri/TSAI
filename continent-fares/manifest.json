@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Continent Fares",
-  "description": "Shows the cheapest flights from your home city to each continent over the next 6 months.",
-  "version": "1.0.0",
+  "description": "Shows the cheapest flights from your home city to each continent over the next 6 months, with short AI itinerary ideas on hover.",
+  "version": "1.1.0",
   "action": {
     "default_popup": "popup.html",
     "default_title": "Continent Fares",
@@ -20,5 +20,8 @@
     "128": "icons/icon128.png"
   },
   "permissions": ["storage"],
-  "host_permissions": ["https://api.travelpayouts.com/*"]
+  "host_permissions": [
+    "https://api.travelpayouts.com/*",
+    "https://generativelanguage.googleapis.com/*"
+  ]
 }

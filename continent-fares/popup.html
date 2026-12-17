@@ -17,6 +17,18 @@
 
     <main id="results" hidden>
       <p id="status" role="status" hidden></p>
+
+      <aside id="itinerary-panel">
+        <div class="itinerary-head">
+          <div class="itinerary-heading">
+            <strong id="itinerary-title">Travel idea</strong>
+            <span id="itinerary-meta"></span>
+          </div>
+          <button id="close-itinerary" class="icon-button" type="button" title="Close itinerary" aria-label="Close itinerary">×</button>
+        </div>
+        <pre id="itinerary-body" class="itinerary-body"></pre>
+      </aside>
+
       <div id="continents"></div>
       <p id="footnote"></p>
     </main>
@@ -45,13 +57,61 @@
         Free: sign up at
         <a href="https://www.travelpayouts.com/" target="_blank" rel="noopener">travelpayouts.com</a>,
         join the Aviasales program, then copy the token from Profile &rarr; API token.
-        It is stored only in this browser.
+        It is stored only in this browser. Gemini key stays in the local <code>.env</code> file.
       </p>
 
       <label class="checkbox">
         <input id="skip-domestic" type="checkbox" />
         Skip destinations in my own country
       </label>
+
+      <section id="eval-section" class="eval-section">
+        <h2>Itinerary eval</h2>
+        <div class="eval-explain">
+          <p>
+            Hover cities on the fare list to record runs on <strong>3.5 Flash-Lite</strong> (the live itinerary model).
+            Then click <strong>Compare with 3.1 Flash-Lite</strong> to re-run those same cities on a second free-tier model and fill the second row.
+          </p>
+          <dl>
+            <dt>N</dt>
+            <dd>How many cities were tested</dd>
+            <dt>OK</dt>
+            <dd>% of runs that passed validation</dd>
+            <dt>JSON</dt>
+            <dd>% of replies that were valid JSON</dd>
+            <dt>Latency</dt>
+            <dd>Average time per city</dd>
+            <dt>Tok</dt>
+            <dd>Total input/output tokens</dd>
+            <dt>Cost</dt>
+            <dd>$0 on the free tier</dd>
+          </dl>
+        </div>
+        <div id="eval-empty" class="hint">No hover rows yet.</div>
+        <div id="eval-table-wrap" class="eval-table-wrap" hidden>
+          <table id="eval-table" class="eval-table">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>N</th>
+                <th>OK</th>
+                <th>JSON</th>
+                <th>Latency</th>
+                <th>Tok</th>
+                <th>Cost</th>
+              </tr>
+            </thead>
+            <tbody id="eval-table-body"></tbody>
+          </table>
+        </div>
+        <ul id="eval-errors" class="eval-errors" hidden></ul>
+        <div class="eval-actions">
+          <button id="compare-models" type="button">Compare with 3.1 Flash-Lite</button>
+          <button id="export-eval" type="button">Export CSV</button>
+          <button id="clear-eval" type="button">Clear log</button>
+        </div>
+        <p id="eval-status" class="hint" role="status"></p>
+      </section>
 
       <p id="settings-error" class="error" role="alert" hidden></p>
 
@@ -61,6 +121,6 @@
       </div>
     </form>
 
-    <script src="popup.js"></script>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>
