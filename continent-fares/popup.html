@@ -27,11 +27,34 @@
           <button id="close-itinerary" class="icon-button" type="button" title="Close itinerary" aria-label="Close itinerary">×</button>
         </div>
         <pre id="itinerary-body" class="itinerary-body"></pre>
+        <div id="agent-controls" class="agent-controls" hidden>
+          <select id="agent-days" aria-label="Trip length">
+            <option value="3">3 days</option>
+            <option value="4" selected>4 days</option>
+            <option value="5">5 days</option>
+          </select>
+          <select id="agent-style" aria-label="Trip style">
+            <option value="budget">Budget</option>
+            <option value="mid" selected>Mid-range</option>
+          </select>
+          <button id="agent-run" type="button" class="primary">Send me estimates</button>
+        </div>
       </aside>
 
       <div id="continents"></div>
       <p id="footnote"></p>
     </main>
+
+    <section id="agent-view" hidden>
+      <div class="agent-head">
+        <div class="itinerary-heading">
+          <strong id="agent-title">Trip estimate</strong>
+          <span id="agent-meta"></span>
+        </div>
+        <button id="agent-back" class="icon-button" type="button" title="Back to fares" aria-label="Back to fares">&#8592;</button>
+      </div>
+      <ol id="agent-steps" class="agent-steps"></ol>
+    </section>
 
     <form id="settings" hidden novalidate>
       <label for="origin-input">Flying from</label>

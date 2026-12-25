@@ -16,6 +16,7 @@ import {
   runComparePass,
   summarizeEval,
 } from './eval_log.js';
+import { runAgentPlan } from './agent_client.js';
 
 const API_URL = 'https://api.travelpayouts.com/aviasales/v3/prices_for_dates';
 const BOOKING_SITE = 'https://www.aviasales.com';
@@ -50,6 +51,8 @@ const itineraryCache = new Map(); // key -> validated itinerary result
 let hoverTimer = null;
 let hoverController = null;
 let panelPinnedTo = null;
+let currentFare = null;
+let agentController = null;
 
 // ---------- helpers ----------
 
@@ -235,6 +238,8 @@ function resetItinerarySlot() {
   $('itinerary-body').textContent = '';
   $('itinerary-body').classList.remove('streaming');
   panelPinnedTo = null;
+  currentFare = null;
+  $('agent-controls').hidden = true;
 }
 
 function ensureItinerarySlot() {
@@ -259,6 +264,8 @@ function cancelHoverWork() {
 }
 
 async function loadItineraryForFare(fare) {
+  currentFare = fare;
+  $('agent-controls').hidden = false;
   const key = itineraryKey(fare.city, fare.country);
   const cached = itineraryCache.get(key);
   if (cached?.success && cached.itinerary) {
@@ -350,6 +357,106 @@ function bindFareHover(row, fare) {
     clearTimeout(hoverTimer);
     hoverTimer = null;
   });
+}
+
+// ---------- agent: trip estimate ----------
+
+const STEP_LABELS = {
+  user: '🧑 Query',
+  thought: '💭 Thinking',
+  text: '🤖 Gemini',
+  tool_call: '🔧 Tool call',
+  tool_result: '✅ Tool result',
+  final: '🏁 Final answer',
+  error: '⚠️ Error',
+};
+
+function addAgentStep(kind, label, text, extraClass = '') {
+  const list = $('agent-steps');
+  list.querySelector('.pending')?.remove();
+  const item = el('li', `agent-step ${kind} ${extraClass}`.trim());
+  item.append(el('span', 'agent-step-label', label), el('pre', '', text));
+  list.append(item);
+  item.scrollIntoView({ block: 'end' });
+  return item;
+}
+
+function renderAgentStep(step) {
+  if (step.type === 'tool_call') {
+    addAgentStep('tool_call', `${STEP_LABELS.tool_call} · ${step.name}`, JSON.stringify(step.args, null, 2));
+  } else if (step.type === 'tool_result') {
+    const label = step.ok ? `${STEP_LABELS.tool_result} · ${step.name}` : `❌ Tool error · ${step.name}`;
+    addAgentStep('tool_result', label, JSON.stringify(step.result, null, 2), step.ok ? '' : 'failed');
+  } else {
+    const label = step.step ? `${STEP_LABELS[step.type]} · call ${step.step}` : STEP_LABELS[step.type];
+    addAgentStep(step.type, label, step.text || '');
+  }
+  if (step.type !== 'final' && step.type !== 'error') {
+    addAgentStep('pending', 'Working', '', 'pending');
+  }
+}
+
+function showAgentView() {
+  $('results').hidden = true;
+  $('agent-view').hidden = false;
+  $('refresh').hidden = true;
+  $('open-settings').hidden = true;
+}
+
+function leaveAgentView() {
+  agentController?.abort('Cancelled');
+  agentController = null;
+  $('agent-view').hidden = true;
+  showResults();
+}
+
+async function onAgentRun() {
+  const fare = currentFare;
+  if (!fare) return;
+  const place = places[fare.destination] || places[fare.airport];
+  const origin = places[settings.origin];
+  const days = Number($('agent-days').value);
+  const style = $('agent-style').value;
+
+  showAgentView();
+  $('agent-title').textContent = `${days}-day trip · ${fare.city}`;
+  $('agent-meta').textContent = 'Agent running… keep this popup open';
+  $('agent-steps').replaceChildren();
+  addAgentStep('pending', 'Starting agent', '', 'pending');
+
+  agentController = new AbortController();
+  const started = Date.now();
+  let toolCalls = 0;
+  try {
+    await runAgentPlan({
+      body: {
+        origin: settings.origin,
+        origin_city: origin?.[0] || settings.origin,
+        origin_country_code: origin?.[1] || 'IN',
+        destination: fare.destination,
+        city: fare.city,
+        country: fare.country,
+        country_code: place?.[1] || '',
+        days,
+        style,
+        currency: settings.currency,
+        travelpayouts_token: settings.token || '',
+      },
+      signal: agentController.signal,
+      onStep: (step) => {
+        if (step.type === 'tool_call') toolCalls++;
+        renderAgentStep(step);
+      },
+    });
+    $('agent-meta').textContent = `Done in ${Math.round((Date.now() - started) / 1000)} s · ${toolCalls} tool calls`;
+  } catch (error) {
+    if (error?.name === 'AbortError') return;
+    addAgentStep('error', STEP_LABELS.error, error.message || 'Agent failed.');
+    $('agent-meta').textContent = 'Failed';
+  } finally {
+    $('agent-steps').querySelector('.pending')?.remove();
+    agentController = null;
+  }
 }
 
 // ---------- results view ----------
@@ -678,6 +785,8 @@ async function init() {
   $('export-eval').addEventListener('click', onExportEval);
   $('clear-eval').addEventListener('click', onClearEval);
   $('close-itinerary').addEventListener('click', resetItinerarySlot);
+  $('agent-run').addEventListener('click', onAgentRun);
+  $('agent-back').addEventListener('click', leaveAgentView);
 
   if (settings) showResults();
   else showSettings();

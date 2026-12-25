@@ -30,6 +30,32 @@ Never commit `.env`.
 4. If invalid → retry once, including the validation error in the prompt.
 5. Settings → **Compare with 3.1 Flash-Lite** re-runs the same hovered cities on the second model and fills the table.
 
+## Agent: "Send me estimates" (Session 3)
+
+Hover a city, pick 3–5 days and a style, then click **Send me estimates**. A local Python agent calls Gemini in a loop (full history on every call), runs tools, streams each step back to the popup, and sends the finished plan to Telegram.
+
+| Tool | Source |
+| --- | --- |
+| `get_flight_fare` | Travelpayouts / Aviasales |
+| `get_hotel_rates` | LiteAPI (sandbox) |
+| `get_meal_prices` | World Price Atlas |
+| `convert_currency` | open.er-api.com (no key) |
+| `calculate_trip_budget` | Python arithmetic |
+| `send_telegram` | Telegram Bot API |
+
+Guardrail: `convert_currency` and `calculate_trip_budget` reject any amount that didn't come from an earlier tool result, so the model cannot slip in invented prices.
+
+Run it:
+
+```text
+cd continent-fares/agent
+python -m pip install -r requirements.txt
+uvicorn server:app --port 8000      # keep this running while using the button
+python agent.py DEL BKK Bangkok Thailand TH 4 mid   # or test from the terminal
+```
+
+Keys go in `continent-fares/.env` (see `.env.example`).
+
 ## Baseline results
 
 Task set: 5 destinations recorded by hovering, then compared on the second model.  
