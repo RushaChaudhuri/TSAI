@@ -43,7 +43,11 @@ Hover a city, pick 3–5 days and a style, then click **Send me estimates**. A l
 | `calculate_trip_budget` | Python arithmetic |
 | `send_telegram` | Telegram Bot API |
 
-Guardrail: `convert_currency` and `calculate_trip_budget` reject any amount that didn't come from an earlier tool result, so the model cannot slip in invented prices.
+Validation:
+
+- **Tool arguments:** every call is checked against that tool's JSON schema (`fastjsonschema`, unknown fields rejected) before it runs; errors go back to Gemini so it can fix the call.
+- **No invented prices:** `convert_currency` and `calculate_trip_budget` reject any amount that didn't come from an earlier tool result.
+- **Final plan:** `send_telegram` takes a structured plan (title, total, breakdown, one entry per day). It must match the plan schema and repeat `calculate_trip_budget`'s numbers exactly; the Telegram message is then formatted in Python from the validated plan.
 
 Run it:
 

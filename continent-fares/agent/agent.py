@@ -10,6 +10,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+import fastjsonschema
 
 from tools import RUNTIME, TOOL_SCHEMAS, TOOLS, remember_numbers
 
@@ -34,10 +35,11 @@ Rules:
 - One failed tool must not stop the plan: still call every other tool. If there is no flight date,
   use a checkin 30 days after today for hotels.
 - Before each tool call, write one short sentence saying what you are doing and why.
-- The Telegram message: plain text, under 3000 characters: title, total and per-day budget, a
-  breakdown (flight, hotel, food; say which costs are unavailable), then a day-by-day plan
-  (2-3 short lines per day), then 'Prices are estimates from Aviasales, LiteAPI and World Price Atlas.'
-- After send_telegram succeeds, reply with the same plan as your final answer."""
+- send_telegram takes a structured plan: copy total, per_day, breakdown and unavailable exactly from
+  calculate_trip_budget, add up to 3 hotel_examples from get_hotel_rates, and one entry per day
+  (numbered from 1) with a short title and 1-2 sentences of plan. If it returns an error, fix the
+  plan and call it again.
+- After send_telegram succeeds, reply with one short sentence confirming it was sent."""
 
 
 def build_request(p: dict) -> str:
@@ -61,12 +63,38 @@ def _coerce_args(name, args):
     return fixed
 
 
+def _strict(schema):
+    """Same schema Gemini sees, but unknown fields are rejected."""
+    if not isinstance(schema, dict):
+        return schema
+    out = {k: (_strict(v) if k == "items" else v) for k, v in schema.items()}
+    if "properties" in schema:
+        out["properties"] = {k: _strict(v) for k, v in schema["properties"].items()}
+        out["additionalProperties"] = False
+    return out
+
+
+VALIDATORS = {s["name"]: fastjsonschema.compile(_strict(s["parameters"])) for s in TOOL_SCHEMAS}
+
+
+def schema_errors(name, args):
+    try:
+        VALIDATORS[name](args)
+        return []
+    except fastjsonschema.JsonSchemaValueException as exc:
+        return [exc.message.replace("data.", "", 1).replace("data ", "arguments ", 1)]
+
+
 def run_tool(name, args):
     func = TOOLS.get(name)
     if not func:
         return {"error": f"Unknown tool '{name}'. Available: {', '.join(TOOLS)}."}
+    args = _coerce_args(name, args)
+    problems = schema_errors(name, args)
+    if problems:
+        return {"error": f"Arguments for {name} do not match its schema: " + "; ".join(problems) + ". Fix them and call again."}
     try:
-        result = func(**_coerce_args(name, args))
+        result = func(**args)
         if "error" not in result:
             remember_numbers(result)
         return result
@@ -83,7 +111,8 @@ def run_agent(params: dict):
         yield {"type": "error", "text": "GEMINI_API_KEY is missing from .env."}
         return
 
-    RUNTIME["seen"] = set()
+    RUNTIME.update(seen=set(), budget=None, plan_text=None)
+    sent = False
     client = genai.Client(api_key=key)
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_PROMPT,
@@ -125,7 +154,9 @@ def run_agent(params: dict):
 
         ms = int((time.time() - started) * 1000)
         if not calls:
-            yield {"type": "final", "step": step, "text": "\n\n".join(texts), "ms": ms}
+            closing = "\n\n".join(texts)
+            text = f"{RUNTIME['plan_text']}\n\n{closing}".strip() if sent else closing
+            yield {"type": "final", "step": step, "text": text, "ms": ms}
             return
         if texts:
             yield {"type": "text", "step": step, "text": "\n\n".join(texts), "ms": ms}
@@ -135,6 +166,7 @@ def run_agent(params: dict):
             args = dict(call.args or {})
             yield {"type": "tool_call", "step": step, "name": call.name, "args": args}
             result = run_tool(call.name, args)
+            sent = sent or (call.name == "send_telegram" and "error" not in result)
             yield {"type": "tool_result", "step": step, "name": call.name, "result": result, "ok": "error" not in result}
             results.append(types.Part.from_function_response(name=call.name, response=result))
         history.append(types.Content(role="user", parts=results))

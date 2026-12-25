@@ -278,7 +278,7 @@ def calculate_trip_budget(flight_cost: float, nightly_hotel_cost: float, cheap_m
         "food": daily_food * days * travelers,
     }
     total = sum(lines.values())
-    return {
+    RUNTIME["budget"] = result = {
         "days": days,
         "nights": nights,
         "travelers": travelers,
@@ -290,20 +290,108 @@ def calculate_trip_budget(flight_cost: float, nightly_hotel_cost: float, cheap_m
         "per_person": round(total / travelers, 2),
         "per_day": round(total / days, 2),
     }
+    return result
 
 
 # ---------- 6. telegram ----------
 
-def send_telegram(text: str) -> dict:
+UNAVAILABLE_KEYS = ["flight_cost", "nightly_hotel_cost", "cheap_meal_cost", "mid_meal_cost"]
+
+PLAN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string", "minLength": 5, "maxLength": 80, "description": "e.g. '4-day mid-range trip: Delhi to Bangkok'"},
+        "currency": {"type": "string", "pattern": "^[A-Z]{3}$", "description": "Trip currency, e.g. 'INR'"},
+        "total": {"type": "number", "description": "total from calculate_trip_budget"},
+        "per_day": {"type": "number", "description": "per_day from calculate_trip_budget"},
+        "breakdown": {
+            "type": "object",
+            "properties": {
+                "flights": {"type": "number"},
+                "hotel": {"type": "number"},
+                "food": {"type": "number"},
+            },
+            "required": ["flights", "hotel", "food"],
+            "description": "breakdown from calculate_trip_budget, copied exactly",
+        },
+        "unavailable": {
+            "type": "array",
+            "items": {"type": "string", "enum": UNAVAILABLE_KEYS},
+            "description": "unavailable list from calculate_trip_budget",
+        },
+        "hotel_examples": {"type": "array", "items": {"type": "string", "maxLength": 80}, "maxItems": 3},
+        "days": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 5,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "day": {"type": "integer", "minimum": 1, "maximum": 5},
+                    "title": {"type": "string", "minLength": 3, "maxLength": 60},
+                    "plan": {"type": "string", "minLength": 10, "maxLength": 300},
+                },
+                "required": ["day", "title", "plan"],
+            },
+        },
+    },
+    "required": ["title", "currency", "total", "per_day", "breakdown", "unavailable", "days"],
+}
+
+
+def _check_plan_numbers(plan):
+    """The plan must repeat calculate_trip_budget's numbers, not retype them."""
+    budget = RUNTIME.get("budget")
+    if not budget:
+        return "Call calculate_trip_budget before send_telegram."
+    pairs = [("total", plan["total"], budget["total"]), ("per_day", plan["per_day"], budget["per_day"])]
+    pairs += [(f"breakdown.{k}", plan["breakdown"][k], v) for k, v in budget["breakdown"].items()]
+    for field, got, want in pairs:
+        if abs(got - want) > 1:
+            return f"{field}={got} does not match calculate_trip_budget ({want}). Copy the numbers exactly."
+    if sorted(plan["unavailable"]) != sorted(budget["unavailable"]):
+        return f"unavailable={plan['unavailable']} does not match calculate_trip_budget ({budget['unavailable']})."
+    if len(plan["days"]) != budget["days"]:
+        return f"days has {len(plan['days'])} entries but the trip is {budget['days']} days."
+    if [d["day"] for d in plan["days"]] != list(range(1, budget["days"] + 1)):
+        return f"days must be numbered 1 to {budget['days']} in order."
+    return None
+
+
+def format_plan(plan):
+    cur = plan["currency"]
+    money = lambda v: f"{cur} {v:,.0f}"
+    missing = set(plan["unavailable"])
+    status = {
+        "flights": "flight_cost" in missing,
+        "hotel": "nightly_hotel_cost" in missing,
+        "food": "cheap_meal_cost" in missing or "mid_meal_cost" in missing,
+    }
+    lines = [plan["title"], "", f"Total: {money(plan['total'])} ({money(plan['per_day'])} per day)", "", "Breakdown:"]
+    for key, label in (("flights", "Flights"), ("hotel", "Hotel"), ("food", "Food")):
+        lines.append(f"- {label}: {'unavailable' if status[key] else money(plan['breakdown'][key])}")
+    if plan.get("hotel_examples"):
+        lines.append(f"- Hotels to look at: {', '.join(plan['hotel_examples'])}")
+    lines.append("")
+    for d in plan["days"]:
+        lines.append(f"Day {d['day']}: {d['title']}")
+        lines.append(f"  {d['plan']}")
+    lines += ["", "Prices are estimates from Aviasales, LiteAPI and World Price Atlas."]
+    return "\n".join(lines)
+
+
+def send_telegram(plan: dict) -> dict:
+    problem = _check_plan_numbers(plan)
+    if problem:
+        return {"error": problem}
+    text = format_plan(plan)
+    RUNTIME["plan_text"] = text
+    if len(text) > 4096:
+        return {"error": f"Plan is {len(text)} characters; Telegram allows 4096. Shorten the day plans and retry."}
+
     token, chat_id = _env("TELEGRAM_BOT_TOKEN"), _env("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
-        return {"error": "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is missing from .env. Skip sending and tell the user."}
-    text = str(text or "").strip()
-    if not text:
-        return {"error": "text is empty. Send the finished trip plan."}
-    if len(text) > 4096:
-        return {"error": f"text is {len(text)} characters; Telegram allows 4096. Shorten the itinerary and retry."}
-
+        return {"sent": False, "warning": "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing from .env; plan was validated but not sent. Tell the user."}
     body, error = _get_json("POST", f"https://api.telegram.org/bot{token}/sendMessage",
                             json={"chat_id": chat_id, "text": text})
     if error:
@@ -396,11 +484,12 @@ TOOL_SCHEMAS = [
     },
     {
         "name": "send_telegram",
-        "description": "Send a plain-text message (max 4096 characters) to the user's Telegram.",
+        "description": ("Validate the finished trip plan and send it to the user's Telegram. The plan's money fields must "
+                        "be copied exactly from calculate_trip_budget; the message text is formatted for you."),
         "parameters": {
             "type": "object",
-            "properties": {"text": {"type": "string", "description": "The finished trip plan with budget"}},
-            "required": ["text"],
+            "properties": {"plan": PLAN_SCHEMA},
+            "required": ["plan"],
         },
     },
 ]
